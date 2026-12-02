@@ -1,5 +1,5 @@
 import express from 'express'
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 import 'dotenv/config'
 import cors from 'cors';
 
@@ -28,12 +28,90 @@ const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
 
+// new book add
+app.post('/add-book', async (req, res) => {
+    try {
+        const data = req.body
+
+        if (data.copiesLeft === undefined && data.copies !== undefined) {
+            data.copiesLeft = Number(data.copies)
+        }
+        if (data.borrowed === undefined) {
+            data.borrowed = 0
+        }
+
+        const result = await allBookcollection.insertOne(data)
+        res.send(result)
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to add book' })
+    }
+})
+
+// all book api
+app.get('/all-books', async (req, res) => {
+    try {
+        const all_book = await allBookcollection.find({}).sort({ _id: -1 }).toArray()
+        res.send(all_book);
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to fetch books' })
+    }
+})
+
+//  new arrivals 
+app.get('/new-arrivals', async (req, res) => {
+    try {
+        const newBooks = await allBookcollection.find({}).sort({ _id: -1 }).limit(6).toArray()
+        res.send(newBooks)
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to fetch new arrivals' })
+    }
+})
+
+// most popular books
+app.get('/popular-books', async (req, res) => {
+    try {
+        const [books, borrowGroups] = await Promise.all([
+            allBookcollection.find({}).toArray(),
+            borrowCollection.aggregate([
+                { $group: { _id: '$bookId', borrowCount: { $sum: 1 } } },
+            ]).toArray(),
+        ])
+
+        const borrowCounts = new Map()
+        for (const group of borrowGroups) {
+            const bookId = String(group._id)
+            borrowCounts.set(bookId, (borrowCounts.get(bookId) || 0) + group.borrowCount)
+        }
+
+        const popularBooks = books
+            .map((book) => ({
+                ...book,
+                borrowCount: borrowCounts.get(String(book._id)) || 0,
+            }))
+            .sort((a, b) =>
+                b.borrowCount - a.borrowCount ||
+                (Number(b.borrowed) || 0) - (Number(a.borrowed) || 0) ||
+                String(b._id).localeCompare(String(a._id))
+            )
+            .slice(0, 6)
+
+        res.send(popularBooks)
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to fetch popular books' })
+    }
+})
+
+
 //  http://localhost:8000
 app.get("/", (req, res) => {
-    res.send({ message: 'Server is running fine! (Step 1)' })
+    res.send({ message: 'Server is running fine!' })
 })
 
 
 app.listen(PORT, () => {
-    console.log(`Step 1 Server is running at ${PORT}`)
+    console.log(` Server is running at ${PORT}`)
 })
