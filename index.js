@@ -106,6 +106,85 @@ app.get('/popular-books', async (req, res) => {
 })
 
 
+// book delete api
+app.delete('/delete-book/:id', async (req, res) => {
+    try {
+        const { id } = req.params
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: 'Invalid book id' })
+        }
+
+        const result = await allBookcollection.deleteOne({ _id: new ObjectId(id) })
+
+        if (result.deletedCount === 0) {
+            return res.status(404).send({ message: 'Book not found' })
+        }
+
+        res.send({ message: 'Book deleted', id })
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to delete book' })
+    }
+})
+
+
+// borrow book api
+app.post('/borrow-book', async (req, res) => {
+    try {
+        const { bookId, userEmail, userName } = req.body
+
+        if (!bookId || !userEmail) {
+            return res.status(400).send({ message: 'bookId and userEmail required' })
+        }
+
+        if (!ObjectId.isValid(bookId)) {
+            return res.status(400).send({ message: 'Invalid book id' })
+        }
+
+        const book = await allBookcollection.findOne({ _id: new ObjectId(bookId) })
+        if (!book) return res.status(404).send({ message: 'Book not found' })
+
+        const total = Number(book.copies ?? 0)
+        const left = book.copiesLeft !== undefined && book.copiesLeft !== null
+            ? Number(book.copiesLeft)
+            : total
+
+        if (!Number.isFinite(left) || left <= 0) {
+            return res.status(400).send({ message: 'No copies left' })
+        }
+
+        const already = await borrowCollection.findOne({
+            bookId: new ObjectId(bookId),
+            userEmail,
+            returned: false,
+        })
+        if (already) {
+            return res.status(400).send({ message: 'You already borrowed this book' })
+        }
+
+        await allBookcollection.updateOne(
+            { _id: new ObjectId(bookId) },
+            { $set: { copiesLeft: left - 1 }, $inc: { borrowed: 1 } }
+        )
+
+        const result = await borrowCollection.insertOne({
+            bookId: new ObjectId(bookId),
+            bookTitle: book.title,
+            userEmail,
+            userName: userName || '',
+            borrowedAt: new Date(),
+            returned: false,
+        })
+
+        res.send({ success: true, borrowId: result.insertedId })
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Borrow failed' })
+    }
+})
+
+
 //  http://localhost:8000
 app.get("/", (req, res) => {
     res.send({ message: 'Server is running fine!' })
