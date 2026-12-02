@@ -27,6 +27,14 @@ const db = mongoClient.db("BookLibrary")
 const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
+const verifyApi = (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    console.log(authHeader);
+    
+
+    
+}
+
 
 
 // new book add
