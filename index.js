@@ -28,7 +28,10 @@ const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
 
+
 // new book add
+// POST http://localhost:8000/add-book
+
 app.post('/add-book', async (req, res) => {
     try {
         const data = req.body
@@ -48,7 +51,11 @@ app.post('/add-book', async (req, res) => {
     }
 })
 
+
+
 // all book api
+//  http://localhost:8000/all-books
+
 app.get('/all-books', async (req, res) => {
     try {
         const all_book = await allBookcollection.find({}).sort({ _id: -1 }).toArray()
@@ -59,7 +66,11 @@ app.get('/all-books', async (req, res) => {
     }
 })
 
+
+
 //  new arrivals 
+// http://localhost:8000/new-arrivals
+
 app.get('/new-arrivals', async (req, res) => {
     try {
         const newBooks = await allBookcollection.find({}).sort({ _id: -1 }).limit(6).toArray()
@@ -70,7 +81,11 @@ app.get('/new-arrivals', async (req, res) => {
     }
 })
 
-// most popular books
+
+
+// most popular books)
+// http://localhost:8000/popular-books
+
 app.get('/popular-books', async (req, res) => {
     try {
         const [books, borrowGroups] = await Promise.all([
@@ -80,6 +95,7 @@ app.get('/popular-books', async (req, res) => {
             ]).toArray(),
         ])
 
+        
         const borrowCounts = new Map()
         for (const group of borrowGroups) {
             const bookId = String(group._id)
@@ -107,6 +123,8 @@ app.get('/popular-books', async (req, res) => {
 
 
 // book delete api
+//  http://localhost:8000/delete-book/:id
+
 app.delete('/delete-book/:id', async (req, res) => {
     try {
         const { id } = req.params
@@ -129,7 +147,10 @@ app.delete('/delete-book/:id', async (req, res) => {
 })
 
 
+
 // borrow book api
+// POST http://localhost:8000/borrow-book
+
 app.post('/borrow-book', async (req, res) => {
     try {
         const { bookId, userEmail, userName } = req.body
@@ -185,12 +206,90 @@ app.post('/borrow-book', async (req, res) => {
 })
 
 
+
+// borroe list
+// http://localhost:8000/my-borrows
+
+app.get('/my-borrows', async (req, res) => {
+    try {
+        const { email } = req.query
+
+        if (!email) {
+            return res.status(400).send({ message: 'email required' })
+        }
+
+        const list = await borrowCollection
+            .find({ userEmail: email })
+            .sort({ borrowedAt: -1 })
+            .toArray()
+
+        res.send(list)
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Failed to fetch borrows' })
+    }
+})
+
+
+
+// return book api 
+//  http://localhost:8000/return-book
+
+app.post('/return-book', async (req, res) => {
+    try {
+        const { borrowId } = req.body
+
+        if (!borrowId || !ObjectId.isValid(borrowId)) {
+            return res.status(400).send({ message: 'Invalid borrow id' })
+        }
+
+        const record = await borrowCollection.findOne({ _id: new ObjectId(borrowId) })
+        if (!record) return res.status(404).send({ message: 'Borrow record not found' })
+        if (record.returned) {
+            return res.status(400).send({ message: 'Already returned' })
+        }
+
+        await borrowCollection.updateOne(
+            { _id: new ObjectId(borrowId) },
+            { $set: { returned: true, returnedAt: new Date() } }
+        )
+
+        const bookDoc = await allBookcollection.findOne({ _id: record.bookId })
+        if (bookDoc) {
+            const total = Number(bookDoc.copies ?? 0)
+            const curLeft = bookDoc.copiesLeft !== undefined && bookDoc.copiesLeft !== null
+                ? Number(bookDoc.copiesLeft)
+                : total
+            const curBorrowed = Number(bookDoc.borrowed ?? 0)
+
+            await allBookcollection.updateOne(
+                { _id: record.bookId },
+                {
+                    $set: {
+                        copiesLeft: Math.min(curLeft + 1, total || curLeft + 1),
+                        borrowed: Math.max(curBorrowed - 1, 0),
+                    },
+                }
+            )
+        }
+
+        res.send({ success: true })
+    } catch (err) {
+        console.dir(err)
+        res.status(500).send({ message: 'Return failed' })
+    }
+})
+
+
+
+
 //  http://localhost:8000
+
 app.get("/", (req, res) => {
     res.send({ message: 'Server is running fine!' })
 })
 
 
 app.listen(PORT, () => {
-    console.log(` Server is running at ${PORT}`)
+    console.log(`Server is running at ${PORT}`)
 })
