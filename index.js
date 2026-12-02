@@ -2,6 +2,7 @@ import express from 'express'
 import { MongoClient, ObjectId } from 'mongodb';
 import 'dotenv/config'
 import cors from 'cors';
+import { createRemoteJWKSet, jwtDecrypt, jwtVerify } from 'jose';
 
 const app = express()
 const PORT = 8000;
@@ -27,12 +28,26 @@ const db = mongoClient.db("BookLibrary")
 const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
-const verifyApi = (req, res, next) => {
+const verifyApiToken = async (req, res, next) => {
     const authHeader = req.headers.authorization;
-    console.log(authHeader);
-    
+    if (!authHeader) {
+        return res.status(401).send({ msg: "Unauthorized!" });
+    }
 
-    
+    const token = authHeader.split(" ")[1];
+
+    if (!token) {
+        return res.status(401).send({ msg: "Unauthorized!" });
+    }
+
+
+    const JWKS = createRemoteJWKSet(new URL("http://localhost:3000/api/auth/jwks"))
+
+    const { payload } = await jwtVerify(token, JWKS)
+
+    console.log(payload)
+    next();
+
 }
 
 
@@ -103,7 +118,7 @@ app.get('/popular-books', async (req, res) => {
             ]).toArray(),
         ])
 
-        
+
         const borrowCounts = new Map()
         for (const group of borrowGroups) {
             const bookId = String(group._id)
