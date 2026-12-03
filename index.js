@@ -2,10 +2,10 @@ import express from 'express'
 import { MongoClient, ObjectId } from 'mongodb';
 import 'dotenv/config'
 import cors from 'cors';
-import { createRemoteJWKSet, jwtDecrypt, jwtVerify } from 'jose';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 const app = express()
-const PORT = 8000;
+const PORT = process.env.PORT ? Number(process.env.PORT) : 8000;
 app.use(cors());
 app.use(express.json());
 
@@ -28,34 +28,60 @@ const db = mongoClient.db("BookLibrary")
 const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
+// ✅ ঠিক করা verifyApiToken মিডলওয়্যার
+// JWKS endpoint exposed by Better Auth on the Next.js frontend.
+// Dev default: http://localhost:3000/api/auth/jwks
+// Production: set JWK_URL (see server .env). Hard-coding localhost would break prod.
+const JWKS_URL =
+    process.env.JWK_URL ||
+    process.env.JWKS_URL ||
+    "http://localhost:3000/api/auth/jwks";
+
+// createRemoteJWKSet caches the remote keys; create it ONCE, not per request.
+const JWKS = createRemoteJWKSet(new URL(JWKS_URL));
+
+// verifyApiToken: require "Authorization: Bearer <jwt>", verify against JWKS.
+// - Never throws ReferenceError (nothing references payload outside try/catch).
+// - Always returns a valid JSON response on error; never crashes the process.
+// - On success, attaches the verified payload to req.user and calls next().
 const verifyApiToken = async (req, res, next) => {
     const authHeader = req.headers.authorization;
+
+    // 1) No Authorization header at all.
     if (!authHeader) {
-        return res.status(401).send({ msg: "Unauthorized!" });
+        return res.status(401).json({ msg: "Unauthorized!", error: "Missing Authorization header" });
     }
 
-    const token = authHeader.split(" ")[1];
+    // 2) Must be "Bearer <token>".
+    const parts = authHeader.split(" ");
+    const scheme = parts[0];
+    const token = parts[1];
 
-    if (!token) {
-        return res.status(401).send({ msg: "Unauthorized!" });
+    if (scheme !== "Bearer" || !token) {
+        return res.status(401).json({ msg: "Unauthorized!", error: "Malformed Authorization header; expected 'Bearer <token>'" });
     }
 
+    try {
+        // 3) Verify signature + claims against Better Auth's JWKS.
+        const { payload } = await jwtVerify(token, JWKS);
 
-    const JWKS = createRemoteJWKSet(new URL("http://localhost:3000/api/auth/jwks"))
-
-    const { payload } = await jwtVerify(token, JWKS)
-
-    console.log(payload)
-    next();
-
-}
+        // Only touch payload INSIDE try, after a successful verify.
+        req.user = payload;
+        next();
+    } catch (error) {
+        // 4) Bad/expired token, unreachable JWKS, wrong issuer, etc.
+        const message = error && error.message ? error.message : String(error);
+        console.error("Token verification failed:", message);
+        return res.status(401).json({ msg: "Token not verified", error: message });
+    }
+};
 
 
 
 // new book add
 // POST http://localhost:8000/add-book
 
-app.post('/add-book', async (req, res) => {
+app.post('/add-book', verifyApiToken, async (req, res) => {
     try {
         const data = req.body
 
@@ -79,7 +105,7 @@ app.post('/add-book', async (req, res) => {
 // all book api
 //  http://localhost:8000/all-books
 
-app.get('/all-books', async (req, res) => {
+app.get('/all-books', verifyApiToken, async (req, res) => {
     try {
         const all_book = await allBookcollection.find({}).sort({ _id: -1 }).toArray()
         res.send(all_book);
@@ -94,7 +120,7 @@ app.get('/all-books', async (req, res) => {
 //  new arrivals 
 // http://localhost:8000/new-arrivals
 
-app.get('/new-arrivals', async (req, res) => {
+app.get('/new-arrivals',  async (req, res) => {
     try {
         const newBooks = await allBookcollection.find({}).sort({ _id: -1 }).limit(6).toArray()
         res.send(newBooks)
@@ -109,7 +135,7 @@ app.get('/new-arrivals', async (req, res) => {
 // most popular books)
 // http://localhost:8000/popular-books
 
-app.get('/popular-books', async (req, res) => {
+app.get('/popular-books',  async (req, res) => {
     try {
         const [books, borrowGroups] = await Promise.all([
             allBookcollection.find({}).toArray(),
@@ -148,7 +174,7 @@ app.get('/popular-books', async (req, res) => {
 // book delete api
 //  http://localhost:8000/delete-book/:id
 
-app.delete('/delete-book/:id', async (req, res) => {
+app.delete('/delete-book/:id', verifyApiToken, async (req, res) => {
     try {
         const { id } = req.params
 
@@ -174,7 +200,7 @@ app.delete('/delete-book/:id', async (req, res) => {
 // borrow book api
 // POST http://localhost:8000/borrow-book
 
-app.post('/borrow-book', async (req, res) => {
+app.post('/borrow-book', verifyApiToken, async (req, res) => {
     try {
         const { bookId, userEmail, userName } = req.body
 
@@ -187,7 +213,7 @@ app.post('/borrow-book', async (req, res) => {
         }
 
         const book = await allBookcollection.findOne({ _id: new ObjectId(bookId) })
-        if (!book) return res.status(404).send({ message: 'Book not found' })
+        if (!book) return res.status(404).send({ message: 'hBook not found' })
 
         const total = Number(book.copies ?? 0)
         const left = book.copiesLeft !== undefined && book.copiesLeft !== null
@@ -233,7 +259,7 @@ app.post('/borrow-book', async (req, res) => {
 // borroe list
 // http://localhost:8000/my-borrows
 
-app.get('/my-borrows', async (req, res) => {
+app.get('/my-borrows', verifyApiToken, async (req, res) => {
     try {
         const { email } = req.query
 
@@ -258,7 +284,7 @@ app.get('/my-borrows', async (req, res) => {
 // return book api 
 //  http://localhost:8000/return-book
 
-app.post('/return-book', async (req, res) => {
+app.post('/return-book', verifyApiToken, async (req, res) => {
     try {
         const { borrowId } = req.body
 
