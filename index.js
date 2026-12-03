@@ -28,31 +28,23 @@ const db = mongoClient.db("BookLibrary")
 const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
-// ✅ ঠিক করা verifyApiToken মিডলওয়্যার
-// JWKS endpoint exposed by Better Auth on the Next.js frontend.
-// Dev default: http://localhost:3000/api/auth/jwks
-// Production: set JWK_URL (see server .env). Hard-coding localhost would break prod.
+
 const JWKS_URL =
-    process.env.JWK_URL ||
-    process.env.JWKS_URL ||
-    "http://localhost:3000/api/auth/jwks";
+    process.env.CLIENT_JWK_URL;
+    
 
-// createRemoteJWKSet caches the remote keys; create it ONCE, not per request.
-const JWKS = createRemoteJWKSet(new URL(JWKS_URL));
 
-// verifyApiToken: require "Authorization: Bearer <jwt>", verify against JWKS.
-// - Never throws ReferenceError (nothing references payload outside try/catch).
-// - Always returns a valid JSON response on error; never crashes the process.
-// - On success, attaches the verified payload to req.user and calls next().
+const JWKS = createRemoteJWKSet(new URL(`${JWKS_URL}/api/auth/jwks`));
+
 const verifyApiToken = async (req, res, next) => {
     const authHeader = req.headers.authorization;
 
-    // 1) No Authorization header at all.
+
     if (!authHeader) {
         return res.status(401).json({ msg: "Unauthorized!", error: "Missing Authorization header" });
     }
 
-    // 2) Must be "Bearer <token>".
+   
     const parts = authHeader.split(" ");
     const scheme = parts[0];
     const token = parts[1];
@@ -62,14 +54,14 @@ const verifyApiToken = async (req, res, next) => {
     }
 
     try {
-        // 3) Verify signature + claims against Better Auth's JWKS.
+        
         const { payload } = await jwtVerify(token, JWKS);
 
-        // Only touch payload INSIDE try, after a successful verify.
+       
         req.user = payload;
         next();
     } catch (error) {
-        // 4) Bad/expired token, unreachable JWKS, wrong issuer, etc.
+        
         const message = error && error.message ? error.message : String(error);
         console.error("Token verification failed:", message);
         return res.status(401).json({ msg: "Token not verified", error: message });
