@@ -29,12 +29,12 @@ const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
 
-const JWKS_URL =
-    process.env.CLIENT_JWK_URL;
-    
+// const JWKS_URL =
+//     process.env.CLIENT_JWK_URL;
 
 
-const JWKS = createRemoteJWKSet(new URL(`${JWKS_URL}/api/auth/jwks`));
+
+const JWKS = createRemoteJWKSet(new URL(`${process.env.CLIENT_JWK_URL}/api/auth/jwks`));
 
 const verifyApiToken = async (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -44,7 +44,7 @@ const verifyApiToken = async (req, res, next) => {
         return res.status(401).json({ msg: "Unauthorized!", error: "Missing Authorization header" });
     }
 
-   
+
     const parts = authHeader.split(" ");
     const scheme = parts[0];
     const token = parts[1];
@@ -54,14 +54,14 @@ const verifyApiToken = async (req, res, next) => {
     }
 
     try {
-        
+
         const { payload } = await jwtVerify(token, JWKS);
 
-       
+
         req.user = payload;
         next();
     } catch (error) {
-        
+
         const message = error && error.message ? error.message : String(error);
         console.error("Token verification failed:", message);
         return res.status(401).json({ msg: "Token not verified", error: message });
@@ -112,7 +112,7 @@ app.get('/all-books', verifyApiToken, async (req, res) => {
 //  new arrivals 
 // http://localhost:8000/new-arrivals
 
-app.get('/new-arrivals',  async (req, res) => {
+app.get('/new-arrivals', async (req, res) => {
     try {
         const newBooks = await allBookcollection.find({}).sort({ _id: -1 }).limit(6).toArray()
         res.send(newBooks)
@@ -127,7 +127,7 @@ app.get('/new-arrivals',  async (req, res) => {
 // most popular books)
 // http://localhost:8000/popular-books
 
-app.get('/popular-books',  async (req, res) => {
+app.get('/popular-books', async (req, res) => {
     try {
         const [books, borrowGroups] = await Promise.all([
             allBookcollection.find({}).toArray(),
