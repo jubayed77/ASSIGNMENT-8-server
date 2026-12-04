@@ -1,3 +1,4 @@
+
 import express from 'express'
 import { MongoClient, ObjectId } from 'mongodb';
 import 'dotenv/config'
@@ -29,12 +30,46 @@ const allBookcollection = db.collection('allBook')
 const borrowCollection = db.collection('borrows')
 
 
+await allBookcollection.updateMany(
+    {},
+    [
+        {
+            $set: {
+                copiesLeft: {
+                    $ifNull: ['$copiesLeft', { $ifNull: ['$copies', 0] }]
+                },
+                borrowed: {
+                    $ifNull: ['$borrowed', 0]
+                }
+            }
+        }
+    ]
+)
+
+await borrowCollection.updateMany(
+    { returned: { $exists: false } },
+    { $set: { returned: false } }
+)
+
+await borrowCollection.createIndex(
+    { bookId: 1, userEmail: 1 },
+    {
+        unique: true,
+        partialFilterExpression: {
+            returned: false
+        }
+    }
+)
+
+
 // const JWKS_URL =
 //     process.env.CLIENT_JWK_URL;
 
 
 
-const JWKS = createRemoteJWKSet(new URL(`${process.env.CLIENT_JWK_URL}/api/auth/jwks`));
+const JWKS = createRemoteJWKSet(
+    new URL(`${process.env.CLIENT_JWK_URL.replace(/\/$/, '')}/api/auth/jwks`)
+);
 
 const verifyApiToken = async (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -49,7 +84,7 @@ const verifyApiToken = async (req, res, next) => {
     const scheme = parts[0];
     const token = parts[1];
 
-    if (scheme !== "Bearer" || !token) {
+    if (scheme !== "Bearer" || !token || parts.length !== 2) {
         return res.status(401).json({ msg: "Unauthorized!", error: "Malformed Authorization header; expected 'Bearer <token>'" });
     }
 
@@ -57,6 +92,12 @@ const verifyApiToken = async (req, res, next) => {
 
         const { payload } = await jwtVerify(token, JWKS);
 
+        if (!payload.email) {
+            return res.status(401).json({
+                msg: "Unauthorized!",
+                error: "Token does not contain user email"
+            });
+        }
 
         req.user = payload;
         next();
@@ -69,6 +110,11 @@ const verifyApiToken = async (req, res, next) => {
 };
 
 
+const getUserEmail = (req) => {
+    return String(req.user.email).trim().toLowerCase();
+};
+
+
 
 // new book add
 // POST http://localhost:8000/add-book
@@ -77,15 +123,30 @@ app.post('/add-book', verifyApiToken, async (req, res) => {
     try {
         const data = req.body
 
-        if (data.copiesLeft === undefined && data.copies !== undefined) {
-            data.copiesLeft = Number(data.copies)
-        }
-        if (data.borrowed === undefined) {
-            data.borrowed = 0
+        const copies = Number(data.copies)
+        const copiesLeft = Number(data.copiesLeft ?? copies)
+        const borrowed = Number(data.borrowed ?? 0)
+
+        if (
+            !Number.isInteger(copies) ||
+            !Number.isInteger(copiesLeft) ||
+            !Number.isInteger(borrowed) ||
+            copies < 0 ||
+            copiesLeft < 0 ||
+            borrowed < 0 ||
+            copiesLeft + borrowed > copies
+        ) {
+            return res.status(400).send({
+                message: 'Invalid book copies information'
+            })
         }
 
+        data.copies = copies
+        data.copiesLeft = copiesLeft
+        data.borrowed = borrowed
+
         const result = await allBookcollection.insertOne(data)
-        res.send(result)
+        res.status(201).send(result)
     } catch (err) {
         console.dir(err)
         res.status(500).send({ message: 'Failed to add book' })
@@ -174,10 +235,23 @@ app.delete('/delete-book/:id', verifyApiToken, async (req, res) => {
             return res.status(400).send({ message: 'Invalid book id' })
         }
 
-        const result = await allBookcollection.deleteOne({ _id: new ObjectId(id) })
+        const result = await allBookcollection.deleteOne({
+            _id: new ObjectId(id),
+            borrowed: 0
+        })
 
         if (result.deletedCount === 0) {
-            return res.status(404).send({ message: 'Book not found' })
+            const book = await allBookcollection.findOne({
+                _id: new ObjectId(id)
+            })
+
+            if (!book) {
+                return res.status(404).send({ message: 'Book not found' })
+            }
+
+            return res.status(400).send({
+                message: 'Cannot delete a book that is currently borrowed'
+            })
         }
 
         res.send({ message: 'Book deleted', id })
@@ -193,56 +267,108 @@ app.delete('/delete-book/:id', verifyApiToken, async (req, res) => {
 // POST http://localhost:8000/borrow-book
 
 app.post('/borrow-book', verifyApiToken, async (req, res) => {
-    try {
-        const { bookId, userEmail, userName } = req.body
+    const session = mongoClient.startSession()
 
-        if (!bookId || !userEmail) {
-            return res.status(400).send({ message: 'bookId and userEmail required' })
+    try {
+        const { bookId } = req.body
+        const userEmail = getUserEmail(req)
+        const userName = req.user.name || ''
+
+        if (!bookId) {
+            return res.status(400).send({ message: 'bookId required' })
         }
 
         if (!ObjectId.isValid(bookId)) {
             return res.status(400).send({ message: 'Invalid book id' })
         }
 
-        const book = await allBookcollection.findOne({ _id: new ObjectId(bookId) })
-        if (!book) return res.status(404).send({ message: 'hBook not found' })
+        const bookObjectId = new ObjectId(bookId)
 
-        const total = Number(book.copies ?? 0)
-        const left = book.copiesLeft !== undefined && book.copiesLeft !== null
-            ? Number(book.copiesLeft)
-            : total
+        let borrowId
 
-        if (!Number.isFinite(left) || left <= 0) {
-            return res.status(400).send({ message: 'No copies left' })
-        }
+        await session.withTransaction(async () => {
 
-        const already = await borrowCollection.findOne({
-            bookId: new ObjectId(bookId),
-            userEmail,
-            returned: false,
+            const already = await borrowCollection.findOne({
+                bookId: bookObjectId,
+                userEmail,
+                returned: false,
+            }, { session })
+
+            if (already) {
+                throw new Error('ALREADY_BORROWED')
+            }
+
+            const book = await allBookcollection.findOne({
+                _id: bookObjectId
+            }, { session })
+
+            if (!book) {
+                throw new Error('BOOK_NOT_FOUND')
+            }
+
+            const stockUpdate = await allBookcollection.updateOne(
+                {
+                    _id: bookObjectId,
+                    copiesLeft: { $gt: 0 }
+                },
+                {
+                    $inc: {
+                        copiesLeft: -1,
+                        borrowed: 1
+                    }
+                },
+                { session }
+            )
+
+            if (stockUpdate.modifiedCount === 0) {
+                throw new Error('NO_COPIES_LEFT')
+            }
+
+            const result = await borrowCollection.insertOne({
+                bookId: bookObjectId,
+                bookTitle: book.title,
+                userEmail,
+                userName,
+                borrowedAt: new Date(),
+                returned: false,
+            }, { session })
+
+            borrowId = result.insertedId
         })
-        if (already) {
-            return res.status(400).send({ message: 'You already borrowed this book' })
-        }
 
-        await allBookcollection.updateOne(
-            { _id: new ObjectId(bookId) },
-            { $set: { copiesLeft: left - 1 }, $inc: { borrowed: 1 } }
-        )
-
-        const result = await borrowCollection.insertOne({
-            bookId: new ObjectId(bookId),
-            bookTitle: book.title,
-            userEmail,
-            userName: userName || '',
-            borrowedAt: new Date(),
-            returned: false,
+        res.status(201).send({
+            success: true,
+            borrowId
         })
 
-        res.send({ success: true, borrowId: result.insertedId })
     } catch (err) {
         console.dir(err)
+
+        if (
+            err.message === 'ALREADY_BORROWED' ||
+            err.code === 11000
+        ) {
+            return res.status(400).send({
+                message: 'You already borrowed this book'
+            })
+        }
+
+        if (err.message === 'BOOK_NOT_FOUND') {
+            return res.status(404).send({
+                message: 'Book not found'
+            })
+        }
+
+        if (err.message === 'NO_COPIES_LEFT') {
+            return res.status(400).send({
+                message: 'No copies left'
+            })
+        }
+
         res.status(500).send({ message: 'Borrow failed' })
+
+    } finally {
+        await session.endSession()
     }
 })
 
@@ -253,11 +379,7 @@ app.post('/borrow-book', verifyApiToken, async (req, res) => {
 
 app.get('/my-borrows', verifyApiToken, async (req, res) => {
     try {
-        const { email } = req.query
-
-        if (!email) {
-            return res.status(400).send({ message: 'email required' })
-        }
+        const email = getUserEmail(req)
 
         const list = await borrowCollection
             .find({ userEmail: email })
@@ -277,47 +399,86 @@ app.get('/my-borrows', verifyApiToken, async (req, res) => {
 //  http://localhost:8000/return-book
 
 app.post('/return-book', verifyApiToken, async (req, res) => {
+    const session = mongoClient.startSession()
+
     try {
         const { borrowId } = req.body
+        const userEmail = getUserEmail(req)
 
         if (!borrowId || !ObjectId.isValid(borrowId)) {
             return res.status(400).send({ message: 'Invalid borrow id' })
         }
 
-        const record = await borrowCollection.findOne({ _id: new ObjectId(borrowId) })
-        if (!record) return res.status(404).send({ message: 'Borrow record not found' })
-        if (record.returned) {
-            return res.status(400).send({ message: 'Already returned' })
-        }
+        const borrowObjectId = new ObjectId(borrowId)
 
-        await borrowCollection.updateOne(
-            { _id: new ObjectId(borrowId) },
-            { $set: { returned: true, returnedAt: new Date() } }
-        )
+        let returnSuccess = false
 
-        const bookDoc = await allBookcollection.findOne({ _id: record.bookId })
-        if (bookDoc) {
-            const total = Number(bookDoc.copies ?? 0)
-            const curLeft = bookDoc.copiesLeft !== undefined && bookDoc.copiesLeft !== null
-                ? Number(bookDoc.copiesLeft)
-                : total
-            const curBorrowed = Number(bookDoc.borrowed ?? 0)
+        await session.withTransaction(async () => {
 
-            await allBookcollection.updateOne(
-                { _id: record.bookId },
+            const record = await borrowCollection.findOne({
+                _id: borrowObjectId,
+                userEmail,
+                returned: false
+            }, { session })
+
+            if (!record) {
+                return
+            }
+
+            const updateBorrow = await borrowCollection.updateOne(
+                {
+                    _id: borrowObjectId,
+                    userEmail,
+                    returned: false
+                },
                 {
                     $set: {
-                        copiesLeft: Math.min(curLeft + 1, total || curLeft + 1),
-                        borrowed: Math.max(curBorrowed - 1, 0),
-                    },
-                }
+                        returned: true,
+                        returnedAt: new Date()
+                    }
+                },
+                { session }
             )
+
+            if (updateBorrow.modifiedCount === 0) {
+                return
+            }
+
+            const bookUpdate = await allBookcollection.updateOne(
+                {
+                    _id: record.bookId
+                },
+                {
+                    $inc: {
+                        copiesLeft: 1,
+                        borrowed: -1
+                    }
+                },
+                { session }
+            )
+
+            if (bookUpdate.matchedCount === 0) {
+                throw new Error('BOOK_NOT_FOUND')
+            }
+
+            returnSuccess = true
+        })
+
+        if (!returnSuccess) {
+            return res.status(404).send({
+                message: 'Active borrow record not found'
+            })
         }
 
         res.send({ success: true })
+
     } catch (err) {
         console.dir(err)
+
         res.status(500).send({ message: 'Return failed' })
+
+    } finally {
+        await session.endSession()
     }
 })
 
